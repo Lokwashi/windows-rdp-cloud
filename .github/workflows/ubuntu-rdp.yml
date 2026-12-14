@@ -146,6 +146,9 @@ jobs:
           PANEL_USER: ${{ secrets.RDP_USER }}
           PANEL_PASSWORD: ${{ secrets.PANEL_PASSWORD }}
           PANEL_PORT: "2053"
+          VLESS_UUID: ${{ secrets.VLESS_UUID }}
+          VLESS_SUB_ID: ${{ secrets.VLESS_SUB_ID }}
+          VLESS_PORT: "8443"
         shell: bash
         run: |
           set -euo pipefail
@@ -191,11 +194,19 @@ jobs:
             sleep 3
           done
 
-          TAILSCALE_IP="$(sudo tailscale ip -4 2>/dev/null | head -n 1 || true)"
+          export TAILSCALE_IP="$(sudo tailscale ip -4 2>/dev/null | head -n 1 || true)"
           if [ -n "$TAILSCALE_IP" ]; then
             curl -fsS "http://${TAILSCALE_IP}:${PANEL_PORT}/" -o /dev/null
             echo "3x-ui is reachable through Tailscale at http://${TAILSCALE_IP}:${PANEL_PORT}/"
           fi
+
+          curl -fsSL https://raw.githubusercontent.com/Lokwashi/windows-rdp-cloud/main/scripts/create_vless.py -o /tmp/create_vless.py
+          python3 /tmp/create_vless.py
+
+          if command -v ufw >/dev/null 2>&1 && sudo ufw status | grep -q "Status: active"; then
+            sudo ufw allow "${VLESS_PORT}/tcp" || true
+          fi
+          ss -ltnp | grep ":${VLESS_PORT}" || true
 
       - name: 6. Keep server alive for about 5 hours 50 minutes
         env:
@@ -234,4 +245,5 @@ jobs:
             "https://api.github.com/repos/${{ github.repository }}/actions/workflows/ubuntu-rdp.yml/dispatches" \
             -d '{"ref":"main"}'
           echo "Next instance queued. It will start after this job exits."
+
 
