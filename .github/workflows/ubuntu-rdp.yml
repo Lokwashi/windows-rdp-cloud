@@ -33,16 +33,16 @@ jobs:
 
       - name: 2. Create or reset RDP user
         env:
+          RDP_USER: ${{ secrets.RDP_USER }}
           RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ -z "${RDP_PASSWORD:-}" ]; then
-            echo "GitHub Secret RDP_PASSWORD is not configured." >&2
+          if [ -z "${RDP_USER:-}" ] || [ -z "${RDP_PASSWORD:-}" ]; then
+            echo "Required RDP secrets are not configured." >&2
             exit 1
           fi
 
-          RDP_USER="nvdadmin"
           if id "$RDP_USER" >/dev/null 2>&1; then
             echo "$RDP_USER:$RDP_PASSWORD" | sudo chpasswd
           else
@@ -50,7 +50,7 @@ jobs:
             echo "$RDP_USER:$RDP_PASSWORD" | sudo chpasswd
           fi
           sudo usermod -aG sudo "$RDP_USER"
-          echo "RDP username: $RDP_USER"
+          echo "RDP user configured."
 
       - name: 3. Configure and start xrdp
         shell: bash
@@ -111,18 +111,11 @@ jobs:
           done
 
           if [ -z "$TAILSCALE_IP" ]; then
-            sudo tailscale status || true
             echo "Tailscale did not obtain an IPv4 address." >&2
             exit 1
           fi
 
-          echo ""
-          echo "=========================================="
-          echo "  UBUNTU RDP SERVER IS READY"
-          echo "  Tailscale IP : $TAILSCALE_IP"
-          echo "  Username     : nvdadmin"
-          echo "  Password     : use RDP_PASSWORD secret"
-          echo "=========================================="
+          echo "Tailscale connected. IP is available in the Tailscale admin console."
 
       - name: 5. Keep server alive for about 5 hours 50 minutes
         shell: bash
