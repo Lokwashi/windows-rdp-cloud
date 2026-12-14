@@ -149,6 +149,9 @@ jobs:
           VLESS_UUID: ${{ secrets.VLESS_UUID }}
           VLESS_SUB_ID: ${{ secrets.VLESS_SUB_ID }}
           VLESS_PORT: "8443"
+          SS_PASSWORD: ${{ secrets.SS_PASSWORD }}
+          SS_SUB_ID: ${{ secrets.SS_SUB_ID }}
+          SS_PORT: "8444"
         shell: bash
         run: |
           set -euo pipefail
@@ -205,8 +208,9 @@ jobs:
 
           if command -v ufw >/dev/null 2>&1 && sudo ufw status | grep -q "Status: active"; then
             sudo ufw allow "${VLESS_PORT}/tcp" || true
+            sudo ufw allow "${SS_PORT}/tcp" || true
           fi
-          ss -ltnp | grep ":${VLESS_PORT}" || true
+          ss -ltnp | grep -E ":(${VLESS_PORT}|${SS_PORT})\b" || true
 
       - name: 6. Keep server alive for about 5 hours 50 minutes
         env:
