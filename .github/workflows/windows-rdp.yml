@@ -3,6 +3,10 @@ name: Windows Cloud RDP
 on:
   workflow_dispatch:
 
+concurrency:
+  group: windows-rdp-cloud
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: windows-latest
@@ -40,12 +44,69 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           if ([string]::IsNullOrWhiteSpace($env:TAILSCALE_AUTHKEY)) { throw "GitHub Secret TAILSCALE_AUTHKEY is not configured." }
-          Invoke-WebRequest "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -OutFile "C:/tailscale.msi"
-          Start-Process msiexec.exe -ArgumentList "/i C:/tailscale.msi /quiet /norestart" -Wait
-          Start-Sleep -Seconds 10
-          & "C:/Program Files/Tailscale/tailscale.exe" up --authkey="$env:TAILSCALE_AUTHKEY" --hostname="github-rdp-server"
-          Start-Sleep -Seconds 8
-          $tailscaleIp = & "C:/Program Files/Tailscale/tailscale.exe" ip -4
+
+          $msi = "C:/tailscale.msi"
+          $installLog = "C:/tailscale-install.log"
+          $exe = "C:/Program Files/Tailscale/tailscale.exe"
+
+          Write-Host "Downloading Tailscale MSI..."
+          Invoke-WebRequest "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -OutFile $msi
+          $msiItem = Get-Item $msi
+          Write-Host "Downloaded MSI bytes: $($msiItem.Length)"
+          if ($msiItem.Length -lt 10MB) { throw "Downloaded Tailscale MSI is unexpectedly small." }
+
+          Write-Host "Installing Tailscale MSI..."
+          $install = Start-Process -FilePath "msiexec.exe" `
+            -ArgumentList @("/i", $msi, "/qn", "/norestart", "ALLUSERS=1", "/L*v", $installLog) `
+            -Wait -PassThru
+          Write-Host "msiexec exit code: $($install.ExitCode)"
+
+          if ($install.ExitCode -ne 0) {
+            if (Test-Path $installLog) {
+              Write-Host "===== Tailscale install log tail ====="
+              Get-Content $installLog -Tail 120
+            }
+            throw "Tailscale MSI installation failed with exit code $($install.ExitCode)."
+          }
+
+          for ($i = 0; $i -lt 30; $i++) {
+            if (Test-Path $exe) { break }
+            Start-Sleep -Seconds 2
+          }
+
+          if (-not (Test-Path $exe)) {
+            Write-Host "MSI installed but tailscale.exe is missing. Trying winget fallback..."
+            winget install --id Tailscale.Tailscale -e --silent --accept-package-agreements --accept-source-agreements
+            for ($i = 0; $i -lt 30; $i++) {
+              if (Test-Path $exe) { break }
+              Start-Sleep -Seconds 2
+            }
+          }
+
+          if (-not (Test-Path $exe)) {
+            Write-Host "Searching for tailscale.exe..."
+            Get-ChildItem "C:/Program Files" -Recurse -Filter "tailscale.exe" -ErrorAction SilentlyContinue |
+              Select-Object -First 5 -ExpandProperty FullName
+            throw "tailscale.exe was not found after installation."
+          }
+
+          Start-Service Tailscale -ErrorAction SilentlyContinue
+          Write-Host "Connecting to Tailscale..."
+          & $exe up --authkey="$env:TAILSCALE_AUTHKEY" --hostname="github-rdp-server" --accept-dns=false
+
+          $tailscaleIp = $null
+          for ($i = 0; $i -lt 30; $i++) {
+            $tailscaleIp = (& $exe ip -4 2>$null | Select-Object -First 1)
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($tailscaleIp)) { break }
+            Start-Sleep -Seconds 2
+          }
+
+          if ([string]::IsNullOrWhiteSpace($tailscaleIp)) {
+            Write-Host "===== Tailscale status ====="
+            & $exe status
+            throw "Tailscale did not obtain an IPv4 address."
+          }
+
           Write-Host ""
           Write-Host "=========================================="
           Write-Host "  RDP SERVER IS READY"
@@ -57,7 +118,7 @@ jobs:
       - name: 4. Keep server alive for 48 hours
         shell: pwsh
         run: |
-          for ($i = 1; $i -le 2880; $i++) {
+          for ($i = 1; $i -le 2870; $i++) {
             Start-Sleep -Seconds 60
-            Write-Host "[$i/2880] Server running..."
+            Write-Host "[$i/2870] Server running..."
           }
