@@ -141,7 +141,64 @@ jobs:
 
           echo "Tailscale connected. IP is available in the Tailscale admin console."
 
-      - name: 5. Keep server alive for about 5 hours 50 minutes
+      - name: 5. Install and configure 3x-ui
+        env:
+          PANEL_USER: ${{ secrets.RDP_USER }}
+          PANEL_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+          PANEL_PORT: "2053"
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -z "${PANEL_USER:-}" ] || [ -z "${PANEL_PASSWORD:-}" ]; then
+            echo "RDP_USER/RDP_PASSWORD secrets are required for 3x-ui initialization." >&2
+            exit 1
+          fi
+
+          curl -fsSL https://raw.githubusercontent.com/mhsanaei/3x-ui/master/install.sh -o /tmp/3xui-install.sh
+          chmod +x /tmp/3xui-install.sh
+
+          # Answer "n" to the installer's interactive setup. The panel is
+          # configured deterministically below with the x-ui CLI.
+          printf 'n\n' | sudo bash /tmp/3xui-install.sh
+
+          sudo /usr/local/x-ui/x-ui setting -username "$PANEL_USER"
+          sudo /usr/local/x-ui/x-ui setting -password "$PANEL_PASSWORD"
+          sudo /usr/local/x-ui/x-ui setting -port "$PANEL_PORT"
+          sudo /usr/local/x-ui/x-ui setting -webBasePath /
+
+          if command -v ufw >/dev/null 2>&1 && sudo ufw status | grep -q "Status: active"; then
+            sudo ufw allow "${PANEL_PORT}/tcp" || true
+          fi
+
+          sudo systemctl enable x-ui
+          sudo systemctl restart x-ui
+          sleep 8
+
+          sudo systemctl --no-pager --full status x-ui || true
+          ss -ltnp | grep ":${PANEL_PORT}" || true
+
+          # Wait for the web server and verify the login page is served.
+          for i in $(seq 1 20); do
+            if curl -fsS "http://127.0.0.1:${PANEL_PORT}/" | grep -q "<title>Sign in</title>"; then
+              echo "3x-ui login page is ready on port ${PANEL_PORT}."
+              break
+            fi
+            if [ "$i" -eq 20 ]; then
+              echo "3x-ui did not return the expected login page." >&2
+              sudo journalctl -u x-ui --no-pager -n 80 || true
+              exit 1
+            fi
+            sleep 3
+          done
+
+          TAILSCALE_IP="$(sudo tailscale ip -4 2>/dev/null | head -n 1 || true)"
+          if [ -n "$TAILSCALE_IP" ]; then
+            curl -fsS "http://${TAILSCALE_IP}:${PANEL_PORT}/" -o /dev/null
+            echo "3x-ui is reachable through Tailscale at http://${TAILSCALE_IP}:${PANEL_PORT}/"
+          fi
+
+      - name: 6. Keep server alive for about 5 hours 50 minutes
         env:
           RDP_USER: ${{ secrets.RDP_USER }}
         shell: bash
@@ -163,7 +220,7 @@ jobs:
             fi
           done
 
-      - name: 6. Queue next Ubuntu instance before GitHub 6-hour limit
+      - name: 7. Queue next Ubuntu instance before GitHub 6-hour limit
         if: ${{ success() }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -178,3 +235,4 @@ jobs:
             "https://api.github.com/repos/${{ github.repository }}/actions/workflows/ubuntu-rdp.yml/dispatches" \
             -d '{"ref":"main"}'
           echo "Next instance queued. It will start after this job exits."
+
