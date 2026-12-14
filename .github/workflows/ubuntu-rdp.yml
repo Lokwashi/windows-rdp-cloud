@@ -162,8 +162,7 @@ jobs:
           # configured deterministically below with the x-ui CLI.
           printf 'n\n' | sudo bash /tmp/3xui-install.sh
 
-          sudo /usr/local/x-ui/x-ui setting -username "$PANEL_USER"
-          sudo /usr/local/x-ui/x-ui setting -password "$PANEL_PASSWORD"
+          sudo /usr/local/x-ui/x-ui setting -username "$PANEL_USER" -password "$PANEL_PASSWORD"
           sudo /usr/local/x-ui/x-ui setting -port "$PANEL_PORT"
           sudo /usr/local/x-ui/x-ui setting -webBasePath /
 
