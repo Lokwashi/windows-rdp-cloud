@@ -25,6 +25,8 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
             xfce4 \
             xfce4-terminal \
+            xfce4-session \
+            xfconf \
             xrdp \
             xorgxrdp \
             dbus-x11 \
@@ -50,6 +52,43 @@ jobs:
             echo "$RDP_USER:$RDP_PASSWORD" | sudo chpasswd
           fi
           sudo usermod -aG sudo "$RDP_USER"
+
+          USER_HOME="$(getent passwd "$RDP_USER" | cut -d: -f6)"
+          XFCE_CONFIG_DIR="$USER_HOME/.config/xfce4/xfconf/xfce-perchannel-xml"
+          sudo -u "$RDP_USER" mkdir -p "$XFCE_CONFIG_DIR"
+          cat > /tmp/xfce4-session.xml <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <channel name="xfce4-session" version="1.0">
+            <property name="general" type="empty">
+              <property name="FailsafeSessionName" type="string" value="Failsafe"/>
+              <property name="LockCommand" type="string" value=""/>
+            </property>
+            <property name="sessions" type="empty">
+              <property name="Failsafe" type="empty">
+                <property name="IsFailsafe" type="bool" value="true"/>
+                <property name="Count" type="int" value="5"/>
+                <property name="Client0_Command" type="array">
+                  <value type="string" value="xfwm4"/>
+                </property>
+                <property name="Client1_Command" type="array">
+                  <value type="string" value="xfsettingsd"/>
+                </property>
+                <property name="Client2_Command" type="array">
+                  <value type="string" value="xfce4-panel"/>
+                </property>
+                <property name="Client3_Command" type="array">
+                  <value type="string" value="Thunar"/>
+                  <value type="string" value="--daemon"/>
+                </property>
+                <property name="Client4_Command" type="array">
+                  <value type="string" value="xfdesktop"/>
+                </property>
+              </property>
+            </property>
+          </channel>
+          XML
+          sudo install -o "$RDP_USER" -g "$RDP_USER" -m 644 /tmp/xfce4-session.xml "$XFCE_CONFIG_DIR/xfce4-session.xml"
+          rm -f /tmp/xfce4-session.xml
           echo "RDP user configured."
 
       - name: 3. Configure and start xrdp
@@ -69,11 +108,20 @@ jobs:
             export LANG LANGUAGE
           fi
 
-          export XDG_CONFIG_DIRS="/etc/xdg${XDG_CONFIG_DIRS:+:$XDG_CONFIG_DIRS}"
-          unset DBUS_SESSION_BUS_ADDRESS
-          unset XDG_RUNTIME_DIR
+          export XDG_CONFIG_DIRS="/etc/xdg:/etc${XDG_CONFIG_DIRS:+:$XDG_CONFIG_DIRS}"
+          export XDG_CONFIG_HOME="$HOME/.config"
 
-          exec dbus-launch --exit-with-session startxfce4
+          if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+            exec dbus-launch --exit-with-session "$0"
+          fi
+
+          # Start the XFCE components directly. This avoids the xfce4-session
+          # failsafe lookup failing when xfconf/system config is incomplete.
+          xfsettingsd &
+          xfwm4 &
+          xfce4-panel &
+          xfdesktop &
+          wait
           EOF
           sudo mv /tmp/startwm.sh /etc/xrdp/startwm.sh
           sudo chmod +x /etc/xrdp/startwm.sh
@@ -131,11 +179,25 @@ jobs:
           echo "Tailscale connected. IP is available in the Tailscale admin console."
 
       - name: 5. Keep server alive for about 5 hours 50 minutes
+        env:
+          RDP_USER: ${{ secrets.RDP_USER }}
         shell: bash
         run: |
+          LOG_FILE="/home/$RDP_USER/.xsession-errors"
+          LAST_SIZE=0
           for i in $(seq 1 350); do
             sleep 60
             echo "[$i/350] Ubuntu RDP server running..."
+            if [ -f "$LOG_FILE" ]; then
+              CURRENT_SIZE="$(stat -c%s "$LOG_FILE" 2>/dev/null || echo 0)"
+              if [ "$CURRENT_SIZE" -gt "$LAST_SIZE" ]; then
+                echo "--- new X session errors at minute $i ---"
+                tail -c "+$((LAST_SIZE + 1))" "$LOG_FILE" | tail -n 120 || true
+                LAST_SIZE="$CURRENT_SIZE"
+              elif [ "$CURRENT_SIZE" -lt "$LAST_SIZE" ]; then
+                LAST_SIZE=0
+              fi
+            fi
           done
 
       - name: 6. Queue next Ubuntu instance before GitHub 6-hour limit
