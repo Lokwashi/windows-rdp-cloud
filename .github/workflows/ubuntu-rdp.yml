@@ -1,0 +1,149 @@
+name: Ubuntu Cloud RDP
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: ubuntu-rdp-cloud
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: 1. Install XFCE and xrdp
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            xfce4 \
+            xfce4-terminal \
+            xrdp \
+            xorgxrdp \
+            dbus-x11 \
+            curl \
+            ca-certificates
+
+      - name: 2. Create or reset RDP user
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${RDP_PASSWORD:-}" ]; then
+            echo "GitHub Secret RDP_PASSWORD is not configured." >&2
+            exit 1
+          fi
+
+          RDP_USER="nvdadmin"
+          if id "$RDP_USER" >/dev/null 2>&1; then
+            echo "$RDP_USER:$RDP_PASSWORD" | sudo chpasswd
+          else
+            sudo useradd -m -s /bin/bash "$RDP_USER"
+            echo "$RDP_USER:$RDP_PASSWORD" | sudo chpasswd
+          fi
+          sudo usermod -aG sudo "$RDP_USER"
+          echo "RDP username: $RDP_USER"
+
+      - name: 3. Configure and start xrdp
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sudo adduser xrdp ssl-cert || true
+
+          cat > /tmp/startwm.sh <<'EOF'
+#!/bin/sh
+if [ -r /etc/default/locale ]; then
+  . /etc/default/locale
+  export LANG LANGUAGE
+fi
+exec startxfce4
+EOF
+          sudo mv /tmp/startwm.sh /etc/xrdp/startwm.sh
+          sudo chmod +x /etc/xrdp/startwm.sh
+
+          sudo sed -i 's/^#\?port=.*/port=3389/' /etc/xrdp/xrdp.ini
+          sudo sed -i 's/^#\?security_layer=.*/security_layer=tls/' /etc/xrdp/xrdp.ini
+          sudo sed -i 's/^#\?crypt_level=.*/crypt_level=high/' /etc/xrdp/xrdp.ini
+
+          if command -v ufw >/dev/null 2>&1 && sudo ufw status | grep -q "Status: active"; then
+            sudo ufw allow 3389/tcp || true
+          fi
+
+          sudo systemctl enable xrdp
+          sudo systemctl restart xrdp
+          sleep 5
+          sudo systemctl --no-pager --full status xrdp || true
+          ss -ltnp | grep ':3389' || true
+
+      - name: 4. Install and connect Tailscale
+        env:
+          TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${TAILSCALE_AUTHKEY:-}" ]; then
+            echo "GitHub Secret TAILSCALE_AUTHKEY is not configured." >&2
+            exit 1
+          fi
+
+          curl -fsSL https://tailscale.com/install.sh | sh
+          sudo tailscale up \
+            --authkey="$TAILSCALE_AUTHKEY" \
+            --hostname="ubuntu-rdp-server" \
+            --accept-dns=false
+
+          TAILSCALE_IP=""
+          for i in $(seq 1 30); do
+            TAILSCALE_IP="$(sudo tailscale ip -4 2>/dev/null | head -n 1 || true)"
+            if [ -n "$TAILSCALE_IP" ]; then
+              break
+            fi
+            sleep 2
+          done
+
+          if [ -z "$TAILSCALE_IP" ]; then
+            sudo tailscale status || true
+            echo "Tailscale did not obtain an IPv4 address." >&2
+            exit 1
+          fi
+
+          echo ""
+          echo "=========================================="
+          echo "  UBUNTU RDP SERVER IS READY"
+          echo "  Tailscale IP : $TAILSCALE_IP"
+          echo "  Username     : nvdadmin"
+          echo "  Password     : use RDP_PASSWORD secret"
+          echo "=========================================="
+
+      - name: 5. Keep server alive for about 5 hours 50 minutes
+        shell: bash
+        run: |
+          for i in $(seq 1 350); do
+            sleep 60
+            echo "[$i/350] Ubuntu RDP server running..."
+          done
+
+      - name: 6. Queue next Ubuntu instance before GitHub 6-hour limit
+        if: ${{ success() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Queueing the next Ubuntu RDP instance..."
+          curl -fsSL -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/ubuntu-rdp.yml/dispatches" \
+            -d '{"ref":"main"}'
+          echo "Next instance queued. It will start after this job exits."
