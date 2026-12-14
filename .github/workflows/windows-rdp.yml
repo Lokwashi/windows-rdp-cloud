@@ -1,0 +1,63 @@
+name: Windows Cloud RDP
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 2880
+
+    steps:
+      - name: 1. Enable Remote Desktop and Firewall
+        shell: pwsh
+        run: |
+          Set-ItemProperty -Path 'HKLM:/System/CurrentControlSet/Control/Terminal Server' -Name "fDenyTSConnections" -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          Set-ItemProperty -Path 'HKLM:/System/CurrentControlSet/Control/Terminal Server/WinStations/RDP-Tcp' -Name "UserAuthentication" -Value 0
+
+      - name: 2. Create or reset RDP admin account
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD)) { throw "GitHub Secret RDP_PASSWORD is not configured." }
+          $securePassword = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
+          if (Get-LocalUser -Name "NvdAdmin" -ErrorAction SilentlyContinue) {
+            Set-LocalUser -Name "NvdAdmin" -Password $securePassword
+          } else {
+            New-LocalUser -Name "NvdAdmin" -Password $securePassword -PasswordNeverExpires -AccountNeverExpires
+          }
+          Add-LocalGroupMember -Group "Administrators" -Member "NvdAdmin" -ErrorAction SilentlyContinue
+          Write-Host "RDP username: NvdAdmin"
+          Write-Host "Password is stored in GitHub Secret RDP_PASSWORD and will not be printed."
+
+      - name: 3. Install and connect Tailscale
+        env:
+          TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ([string]::IsNullOrWhiteSpace($env:TAILSCALE_AUTHKEY)) { throw "GitHub Secret TAILSCALE_AUTHKEY is not configured." }
+          Invoke-WebRequest "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -OutFile "C:/tailscale.msi"
+          Start-Process msiexec.exe -ArgumentList "/i C:/tailscale.msi /quiet /norestart" -Wait
+          Start-Sleep -Seconds 10
+          & "C:/Program Files/Tailscale/tailscale.exe" up --authkey="$env:TAILSCALE_AUTHKEY" --hostname="github-rdp-server"
+          Start-Sleep -Seconds 8
+          $tailscaleIp = & "C:/Program Files/Tailscale/tailscale.exe" ip -4
+          Write-Host ""
+          Write-Host "=========================================="
+          Write-Host "  RDP SERVER IS READY"
+          Write-Host "  Tailscale IP : $tailscaleIp"
+          Write-Host "  Username     : NvdAdmin"
+          Write-Host "  Password     : use RDP_PASSWORD secret"
+          Write-Host "=========================================="
+
+      - name: 4. Keep server alive for 48 hours
+        shell: pwsh
+        run: |
+          for ($i = 1; $i -le 2880; $i++) {
+            Start-Sleep -Seconds 60
+            Write-Host "[$i/2880] Server running..."
+          }
