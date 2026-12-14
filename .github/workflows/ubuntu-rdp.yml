@@ -1,6 +1,6 @@
 name: Ubuntu Cloud RDP
 
-on:
+"on":
   workflow_dispatch:
 
 permissions:
@@ -60,13 +60,13 @@ jobs:
           sudo adduser xrdp ssl-cert || true
 
           cat > /tmp/startwm.sh <<'EOF'
-#!/bin/sh
-if [ -r /etc/default/locale ]; then
-  . /etc/default/locale
-  export LANG LANGUAGE
-fi
-exec startxfce4
-EOF
+          #!/bin/sh
+          if [ -r /etc/default/locale ]; then
+            . /etc/default/locale
+            export LANG LANGUAGE
+          fi
+          exec startxfce4
+          EOF
           sudo mv /tmp/startwm.sh /etc/xrdp/startwm.sh
           sudo chmod +x /etc/xrdp/startwm.sh
 
