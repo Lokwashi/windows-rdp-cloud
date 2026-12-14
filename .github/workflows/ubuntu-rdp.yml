@@ -61,11 +61,19 @@ jobs:
 
           cat > /tmp/startwm.sh <<'EOF'
           #!/bin/sh
+          if [ -r /etc/profile ]; then
+            . /etc/profile
+          fi
           if [ -r /etc/default/locale ]; then
             . /etc/default/locale
             export LANG LANGUAGE
           fi
-          exec startxfce4
+
+          export XDG_CONFIG_DIRS="/etc/xdg${XDG_CONFIG_DIRS:+:$XDG_CONFIG_DIRS}"
+          unset DBUS_SESSION_BUS_ADDRESS
+          unset XDG_RUNTIME_DIR
+
+          exec dbus-launch --exit-with-session startxfce4
           EOF
           sudo mv /tmp/startwm.sh /etc/xrdp/startwm.sh
           sudo chmod +x /etc/xrdp/startwm.sh
