@@ -70,9 +70,14 @@ jobs:
           sudo mv /tmp/startwm.sh /etc/xrdp/startwm.sh
           sudo chmod +x /etc/xrdp/startwm.sh
 
-          sudo sed -i 's/^#\?port=.*/port=3389/' /etc/xrdp/xrdp.ini
+          # Only the first port= line belongs to [Globals]. Session sections
+          # must keep port=-1 so sesman can hand xrdp a local display socket.
+          sudo sed -i '0,/^#\?port=.*/s//port=3389/' /etc/xrdp/xrdp.ini
           sudo sed -i 's/^#\?security_layer=.*/security_layer=tls/' /etc/xrdp/xrdp.ini
           sudo sed -i 's/^#\?crypt_level=.*/crypt_level=high/' /etc/xrdp/xrdp.ini
+          if ! sudo awk '/^\[Xorg\]/{in_xorg=1; next} /^\[/{in_xorg=0} in_xorg && /^port=/{found=1} END{exit found ? 0 : 1}' /etc/xrdp/xrdp.ini; then
+            sudo sed -i '/^\[Xorg\]/a port=-1' /etc/xrdp/xrdp.ini
+          fi
 
           if command -v ufw >/dev/null 2>&1 && sudo ufw status | grep -q "Status: active"; then
             sudo ufw allow 3389/tcp || true
