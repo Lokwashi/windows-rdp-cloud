@@ -234,6 +234,15 @@ jobs:
           sudo install -m 644 /tmp/xrdp-audio-watch.desktop "$RDP_HOME/.config/autostart/xrdp-audio-watch.desktop"
           sudo chown "$RDP_USER:$RDP_USER" "$RDP_HOME/.config/autostart/xrdp-audio-watch.desktop"
 
+          # LXDE does not always run XDG autostart entries; also use its native autostart file.
+          sudo mkdir -p "$RDP_HOME/.config/lxsession/LXDE"
+          LX_AUTOSTART="$RDP_HOME/.config/lxsession/LXDE/autostart"
+          sudo touch "$LX_AUTOSTART"
+          if ! sudo grep -q 'xrdp_audio_watch.sh' "$LX_AUTOSTART"; then
+            echo "@$RDP_HOME/bin/xrdp_audio_watch.sh" | sudo tee -a "$LX_AUTOSTART" >/dev/null
+          fi
+          sudo chown "$RDP_USER:$RDP_USER" "$RDP_HOME/.config/lxsession/LXDE/autostart"
+
           if ! sudo awk '/^\[Xorg\]/{in_xorg=1; next} /^\[/{in_xorg=0} in_xorg && /^port=/{found=1} END{exit found ? 0 : 1}' /etc/xrdp/xrdp.ini; then
             sudo sed -i '/^\[Xorg\]/a port=-1' /etc/xrdp/xrdp.ini
           fi
@@ -242,11 +251,14 @@ jobs:
             sudo ufw allow 3389/tcp || true
           fi
 
-          # Start PipeWire in the RDP user's systemd session so xrdp audio is available after reconnects.
-          sudo loginctl enable-linger "$RDP_USER"
-          RDP_UID="$(id -u "$RDP_USER")"
-          sudo -u "$RDP_USER" env XDG_RUNTIME_DIR="/run/user/$RDP_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$RDP_UID/bus" \
-            systemctl --user enable --now pipewire.socket pipewire-pulse.socket wireplumber.service || true
+          # GitHub Actions user systemd can fail with CREDENTIALS; mask socket activation and let the
+          # LXDE autostart watcher manage a manual PipeWire instance.
+          sudo loginctl enable-linger "$RDP_USER" || true
+          sudo mkdir -p "$RDP_HOME/.config/systemd/user"
+          for audio_unit in pipewire.socket pipewire-pulse.socket pipewire.service pipewire-pulse.service wireplumber.service; do
+            sudo ln -sf /dev/null "$RDP_HOME/.config/systemd/user/$audio_unit"
+          done
+          sudo chown -R "$RDP_USER:$RDP_USER" "$RDP_HOME/.config/systemd"
 
           sudo systemctl enable xrdp
           sudo systemctl restart xrdp
