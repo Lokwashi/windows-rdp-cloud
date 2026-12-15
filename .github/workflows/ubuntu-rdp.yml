@@ -52,6 +52,21 @@ jobs:
           sudo usermod -aG sudo "$RDP_USER"
           echo "RDP user configured."
 
+      - name: 2b. Install Simplified Chinese language and fonts
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            language-pack-zh-hans \
+            language-pack-gnome-zh-hans \
+            fonts-noto-cjk
+          sudo update-locale \
+            LANG=zh_CN.UTF-8 \
+            LANGUAGE=zh_CN:zh \
+            LC_ALL=zh_CN.UTF-8
+          locale -a | grep -i 'zh_CN.utf8'
+
       - name: 3. Configure and start xrdp
         shell: bash
         run: |
