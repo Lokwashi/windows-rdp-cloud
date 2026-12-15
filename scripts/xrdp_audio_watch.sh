@@ -25,8 +25,12 @@ while true; do
     session=$(tr '\0' '\n' < "$env_file" 2>/dev/null | sed -n 's/^XRDP_SESSION=//p')
     sockpath=$(tr '\0' '\n' < "$env_file" 2>/dev/null | sed -n 's/^XRDP_SOCKET_PATH=//p')
     display_num=${display#:}
+    display_num=${display_num%%.*}
+    display=":$display_num"
 
-    if [ -n "$sockpath" ] && [ -S "$sockpath/xrdp_chansrv_audio_out_socket_$display_num" ]; then
+    audio_out="$sockpath/xrdp_chansrv_audio_out_socket_$display_num"
+    if [ -n "$sockpath" ] && [ -S "$audio_out" ]; then
+      chmod 666 "$audio_out" "$sockpath/xrdp_chansrv_audio_in_socket_$display_num" 2>/dev/null || true
       if ! pactl list short sinks 2>/dev/null | grep -q 'xrdp-sink'; then
         DISPLAY="$display" \
         XRDP_SESSION="$session" \
