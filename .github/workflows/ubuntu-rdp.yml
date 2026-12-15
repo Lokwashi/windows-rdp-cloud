@@ -68,6 +68,8 @@ jobs:
           locale -a | grep -i 'zh_CN.utf8'
 
       - name: 3. Configure and start xrdp
+        env:
+          RDP_USER: ${{ secrets.RDP_USER }}
         shell: bash
         run: |
           set -euo pipefail
@@ -109,6 +111,32 @@ jobs:
           sudo sed -i '0,/^#\?port=.*/s//port=3389/' /etc/xrdp/xrdp.ini
           sudo sed -i 's/^#\?security_layer=.*/security_layer=tls/' /etc/xrdp/xrdp.ini
           sudo sed -i 's/^#\?crypt_level=.*/crypt_level=high/' /etc/xrdp/xrdp.ini
+
+          # Low-bandwidth RDP tuning for GitHub Actions + Tailscale/DERP.
+          sudo sed -i -E 's/^#?max_bpp=.*/max_bpp=16/' /etc/xrdp/xrdp.ini
+          sudo sed -i -E 's/^#?use_compression=.*/use_compression=true/' /etc/xrdp/xrdp.ini
+          sudo sed -i -E 's/^#?bitmap_cache=.*/bitmap_cache=true/' /etc/xrdp/xrdp.ini
+          sudo sed -i -E 's/^#?bitmap_compression=.*/bitmap_compression=true/' /etc/xrdp/xrdp.ini
+
+          # Plain black desktop and fewer visual effects reduce redraw traffic.
+          sudo -u "$RDP_USER" mkdir -p "/home/$RDP_USER/.config/pcmanfm/LXDE"
+          printf '%s\n' \
+            '[*]' \
+            'wallpaper_mode=color' \
+            'wallpaper_common=1' \
+            'wallpaper=#000000' \
+            'desktop_bg=#000000' \
+            'desktop_fg=#ffffff' \
+            'desktop_shadow=#000000' \
+            'show_wm_menu=0' \
+            'sort=mtime;ascending;' \
+            'show_documents=0' \
+            'show_trash=1' \
+            'show_mounts=0' \
+            > /tmp/desktop-items-0.conf
+          sudo mv /tmp/desktop-items-0.conf "/home/$RDP_USER/.config/pcmanfm/LXDE/desktop-items-0.conf"
+          sudo chown "$RDP_USER:$RDP_USER" "/home/$RDP_USER/.config/pcmanfm/LXDE/desktop-items-0.conf"
+
           if ! sudo awk '/^\[Xorg\]/{in_xorg=1; next} /^\[/{in_xorg=0} in_xorg && /^port=/{found=1} END{exit found ? 0 : 1}' /etc/xrdp/xrdp.ini; then
             sudo sed -i '/^\[Xorg\]/a port=-1' /etc/xrdp/xrdp.ini
           fi
