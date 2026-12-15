@@ -32,6 +32,7 @@ jobs:
             ca-certificates \
             firefox \
             pipewire \
+            pipewire-audio \
             pipewire-pulse \
             pipewire-module-xrdp \
             wireplumber \
@@ -240,6 +241,12 @@ jobs:
           if command -v ufw >/dev/null 2>&1 && sudo ufw status | grep -q "Status: active"; then
             sudo ufw allow 3389/tcp || true
           fi
+
+          # Start PipeWire in the RDP user's systemd session so xrdp audio is available after reconnects.
+          sudo loginctl enable-linger "$RDP_USER"
+          RDP_UID="$(id -u "$RDP_USER")"
+          sudo -u "$RDP_USER" env XDG_RUNTIME_DIR="/run/user/$RDP_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$RDP_UID/bus" \
+            systemctl --user enable --now pipewire.socket pipewire-pulse.socket wireplumber.service || true
 
           sudo systemctl enable xrdp
           sudo systemctl restart xrdp
