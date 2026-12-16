@@ -17,6 +17,19 @@ jobs:
     timeout-minutes: 360
 
     steps:
+      - name: 0. Disable broken third-party apt repositories
+        shell: bash
+        run: |
+          set -euo pipefail
+          # GitHub runner images may include a Microsoft repository that returns 403
+          # on Ubuntu 26.04. It is not needed for this desktop/RDP setup.
+          for f in /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources; do
+            if [ -e "$f" ]; then
+              sudo mv "$f" "${f}.disabled-by-workflow"
+              echo "Disabled $f"
+            fi
+          done
+
       - name: 1. Install XFCE and xrdp
         shell: bash
         run: |
