@@ -34,6 +34,7 @@ jobs:
             pipewire \
             pipewire-audio \
             pipewire-pulse \
+            pulseaudio-utils \
             pipewire-module-xrdp \
             wireplumber \
             alsa-utils
@@ -234,14 +235,26 @@ jobs:
           sudo install -m 644 /tmp/xrdp-audio-watch.desktop "$RDP_HOME/.config/autostart/xrdp-audio-watch.desktop"
           sudo chown "$RDP_USER:$RDP_USER" "$RDP_HOME/.config/autostart/xrdp-audio-watch.desktop"
 
-          # LXDE does not always run XDG autostart entries; also use its native autostart file.
-          sudo mkdir -p "$RDP_HOME/.config/lxsession/LXDE"
+          # LXDE does not always run XDG autostart entries; use its native file.
+          # A user autostart file replaces the system file, so preserve panel/desktop entries.
+          sudo mkdir -p "$RDP_HOME/.config/lxsession/LXDE" "$RDP_HOME/.config/lxpanel/LXDE/panels"
           LX_AUTOSTART="$RDP_HOME/.config/lxsession/LXDE/autostart"
-          sudo touch "$LX_AUTOSTART"
-          if ! sudo grep -q 'xrdp_audio_watch.sh' "$LX_AUTOSTART"; then
-            echo "@$RDP_HOME/bin/xrdp_audio_watch.sh" | sudo tee -a "$LX_AUTOSTART" >/dev/null
+          if [ ! -s "$LX_AUTOSTART" ] && [ -f /etc/xdg/lxsession/LXDE/autostart ]; then
+            sudo cp /etc/xdg/lxsession/LXDE/autostart "$LX_AUTOSTART"
           fi
-          sudo chown "$RDP_USER:$RDP_USER" "$RDP_HOME/.config/lxsession/LXDE/autostart"
+          for lx_entry in '@lxpanel --profile LXDE' '@pcmanfm --desktop --profile LXDE' '@xscreensaver -no-splash'; do
+            if [ ! -s "$LX_AUTOSTART" ] || ! sudo grep -Fq "$lx_entry" "$LX_AUTOSTART"; then
+              echo "$lx_entry" | sudo tee -a "$LX_AUTOSTART" >/dev/null
+            fi
+          done
+          sudo sed -i '/xrdp_audio_watch\.sh/d' "$LX_AUTOSTART"
+          echo "@$RDP_HOME/bin/xrdp_audio_watch.sh" | sudo tee -a "$LX_AUTOSTART" >/dev/null
+          sudo chown "$RDP_USER:$RDP_USER" "$LX_AUTOSTART"
+
+          if [ ! -s "$RDP_HOME/.config/lxpanel/LXDE/panels/panel" ] && [ -f /etc/xdg/lxpanel/LXDE/panels/panel ]; then
+            sudo cp /etc/xdg/lxpanel/LXDE/panels/panel "$RDP_HOME/.config/lxpanel/LXDE/panels/panel"
+          fi
+          sudo chown -R "$RDP_USER:$RDP_USER" "$RDP_HOME/.config/lxpanel"
 
           if ! sudo awk '/^\[Xorg\]/{in_xorg=1; next} /^\[/{in_xorg=0} in_xorg && /^port=/{found=1} END{exit found ? 0 : 1}' /etc/xrdp/xrdp.ini; then
             sudo sed -i '/^\[Xorg\]/a port=-1' /etc/xrdp/xrdp.ini
