@@ -145,6 +145,7 @@ jobs:
           # Low-bandwidth RDP tuning for GitHub Actions + Tailscale/DERP.
           sudo sed -i -E 's/^#?max_bpp=.*/max_bpp=16/' /etc/xrdp/xrdp.ini
           sudo sed -i -E 's/^#?use_compression=.*/use_compression=true/' /etc/xrdp/xrdp.ini
+          sudo sed -i -E 's/^#?bulk_compression=.*/bulk_compression=true/' /etc/xrdp/xrdp.ini
           sudo sed -i -E 's/^#?bitmap_cache=.*/bitmap_cache=true/' /etc/xrdp/xrdp.ini
           sudo sed -i -E 's/^#?bitmap_compression=.*/bitmap_compression=true/' /etc/xrdp/xrdp.ini
 
@@ -323,7 +324,58 @@ jobs:
             exit 1
           fi
 
-          echo "Tailscale connected. IP is available in the Tailscale admin console."
+          echo "TAILSCALE_IP=$TAILSCALE_IP" >> "$GITHUB_ENV"
+          echo "Tailscale connected: $TAILSCALE_IP"
+
+      - name: 4b. Generate fullscreen low-latency RDP client file
+        env:
+          RDP_USER: ${{ secrets.RDP_USER }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/rdp-client"
+          RDP_FILE="$GITHUB_WORKSPACE/rdp-client/Ubuntu-RDP-fullscreen.rdp"
+          cat > "$RDP_FILE" <<EOF
+          full address:s:${TAILSCALE_IP}:3389
+          username:s:${RDP_USER}
+          prompt for credentials:i:0
+          promptcredentialonce:i:1
+          authentication level:i:0
+          enablecredsspsupport:i:1
+          redirectclipboard:i:1
+          redirectdrives:i:0
+          redirectposdevices:i:0
+          redirectsmartcards:i:0
+          audiomode:i:0
+          audiocapturemode:i:1
+          screen mode id:i:2
+          desktopwidth:i:1920
+          desktopheight:i:1080
+          session bpp:i:16
+          connection type:i:1
+          networkautodetect:i:0
+          bandwidthautodetect:i:0
+          bitmapcachepersistenable:i:1
+          bitmapcachesize:i:32768
+          allow font smoothing:i:0
+          allow desktop composition:i:0
+          disable wallpaper:i:1
+          disable full window drag:i:1
+          disable menu anims:i:1
+          disable themes:i:1
+          disable cursor setting:i:1
+          autoreconnection enabled:i:1
+          videoplaybackmode:i:1
+          EOF
+          echo "Generated $RDP_FILE for ${TAILSCALE_IP}"
+          cat "$RDP_FILE"
+
+      - name: 4c. Upload RDP client file
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-rdp-client-${{ github.run_id }}
+          path: rdp-client/Ubuntu-RDP-fullscreen.rdp
+          retention-days: 7
 
       - name: 5. Install and configure 3x-ui
         env:
@@ -396,14 +448,15 @@ jobs:
           fi
           ss -ltnp | grep -E ":(${VLESS_PORT}|${SS_PORT})\b" || true
 
-      - name: 6. Keep server alive for about 5 hours 50 minutes
+      - name: 6. Keep server alive for about 5 hours 30 minutes
         env:
           RDP_USER: ${{ secrets.RDP_USER }}
         shell: bash
         run: |
+          # Leave enough time for the dispatch step before GitHub's 360-minute hard limit.
           LOG_FILE="/home/$RDP_USER/.xsession-errors"
           LAST_SIZE=0
-          for i in $(seq 1 350); do
+          for i in $(seq 1 330); do
             sleep 60
             echo "[$i/350] Ubuntu RDP server running..."
             if [ -f "$LOG_FILE" ]; then
