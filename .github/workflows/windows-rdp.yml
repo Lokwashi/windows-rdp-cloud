@@ -3,22 +3,39 @@ name: Windows Cloud RDP
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  actions: write
+
 concurrency:
   group: windows-rdp-cloud
   cancel-in-progress: true
 
 jobs:
   build:
-    runs-on: windows-latest
-    timeout-minutes: 2880
+    runs-on: windows-2025
+    timeout-minutes: 360
 
     steps:
-      - name: 1. Enable Remote Desktop and Firewall
+      - name: 1. Enable Remote Desktop, audio and firewall
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0
+
+          $rdpTcp = 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
+          Set-ItemProperty -Path $rdpTcp -Name "UserAuthentication" -Value 0
+          Set-ItemProperty -Path $rdpTcp -Name "MaxColorDepth" -Value 16 -Type DWord
+          Set-ItemProperty -Path $rdpTcp -Name "fDisableAudioPlayback" -Value 0 -Type DWord
+          Set-ItemProperty -Path $rdpTcp -Name "fDisableAudioCapture" -Value 0 -Type DWord
+          Set-ItemProperty -Path $rdpTcp -Name "fDisableClipboard" -Value 0 -Type DWord
+
+          Set-Service -Name TermService -StartupType Automatic
+          Start-Service TermService -ErrorAction SilentlyContinue
+
+          Write-Host "RDP, audio redirection and firewall are configured."
 
       - name: 2. Create or reset RDP admin account
         env:
@@ -27,15 +44,16 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD)) { throw "GitHub Secret RDP_PASSWORD is not configured." }
+
           $securePassword = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
           if (Get-LocalUser -Name "NvdAdmin" -ErrorAction SilentlyContinue) {
             Set-LocalUser -Name "NvdAdmin" -Password $securePassword
           } else {
             New-LocalUser -Name "NvdAdmin" -Password $securePassword -PasswordNeverExpires -AccountNeverExpires
           }
+
           Add-LocalGroupMember -Group "Administrators" -Member "NvdAdmin" -ErrorAction SilentlyContinue
           Write-Host "RDP username: NvdAdmin"
-          Write-Host "Password is stored in GitHub Secret RDP_PASSWORD and will not be printed."
 
       - name: 3. Install and connect Tailscale
         env:
@@ -52,14 +70,9 @@ jobs:
           Write-Host "Downloading Tailscale MSI..."
           Invoke-WebRequest "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -OutFile $msi
           Unblock-File -LiteralPath $msi
+
           $msiItem = Get-Item $msi
           Write-Host "Downloaded MSI bytes: $($msiItem.Length)"
-
-          $signature = Get-AuthenticodeSignature -LiteralPath $msi
-          Write-Host "MSI signature status: $($signature.Status)"
-          if ($signature.SignerCertificate) {
-            Write-Host "MSI signer: $($signature.SignerCertificate.Subject)"
-          }
           if ($msiItem.Length -lt 10MB) { throw "Downloaded Tailscale MSI is unexpectedly small." }
 
           Write-Host "Installing Tailscale MSI..."
@@ -68,10 +81,7 @@ jobs:
           Write-Host "msiexec exit code: $($install.ExitCode)"
 
           if ($install.ExitCode -ne 0) {
-            if (Test-Path $installLog) {
-              Write-Host "===== Tailscale install log tail ====="
-              Get-Content $installLog -Tail 160
-            }
+            if (Test-Path $installLog) { Get-Content $installLog -Tail 160 }
             throw "Tailscale MSI installation failed with exit code $($install.ExitCode)."
           }
 
@@ -90,15 +100,12 @@ jobs:
           }
 
           if (-not (Test-Path $exe)) {
-            Write-Host "Searching for tailscale.exe..."
-            Get-ChildItem "C:\Program Files" -Recurse -Filter "tailscale.exe" -ErrorAction SilentlyContinue |
-              Select-Object -First 5 -ExpandProperty FullName
             throw "tailscale.exe was not found after installation."
           }
 
           Start-Service Tailscale -ErrorAction SilentlyContinue
           Write-Host "Connecting to Tailscale..."
-          & $exe up --authkey="$env:TAILSCALE_AUTHKEY" --hostname="github-rdp-server" --accept-dns=false
+          & $exe up --authkey="$env:TAILSCALE_AUTHKEY" --hostname="windows-rdp-server" --accept-dns=false
 
           $tailscaleIp = $null
           for ($i = 0; $i -lt 30; $i++) {
@@ -108,23 +115,85 @@ jobs:
           }
 
           if ([string]::IsNullOrWhiteSpace($tailscaleIp)) {
-            Write-Host "===== Tailscale status ====="
             & $exe status
             throw "Tailscale did not obtain an IPv4 address."
           }
 
-          Write-Host ""
-          Write-Host "=========================================="
-          Write-Host "  RDP SERVER IS READY"
-          Write-Host "  Tailscale IP : $tailscaleIp"
-          Write-Host "  Username     : NvdAdmin"
-          Write-Host "  Password     : use RDP_PASSWORD secret"
-          Write-Host "=========================================="
+          "TAILSCALE_IP=$tailscaleIp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8
+          Write-Host "Tailscale IP: $tailscaleIp"
 
-      - name: 4. Keep server alive for 48 hours
+      - name: 4. Generate fullscreen low-latency RDP client file
         shell: pwsh
         run: |
-          for ($i = 1; $i -le 2870; $i++) {
+          $ErrorActionPreference = "Stop"
+          $rdpDir = Join-Path $env:GITHUB_WORKSPACE "rdp-client"
+          New-Item -ItemType Directory -Force -Path $rdpDir | Out-Null
+          $rdpFile = Join-Path $rdpDir "Windows-RDP-fullscreen.rdp"
+
+          $rdpLines = @(
+            "full address:s:$($env:TAILSCALE_IP):3389",
+            "username:s:NvdAdmin",
+            "prompt for credentials:i:0",
+            "promptcredentialonce:i:1",
+            "authentication level:i:0",
+            "enablecredsspsupport:i:1",
+            "redirectclipboard:i:1",
+            "redirectdrives:i:0",
+            "redirectposdevices:i:0",
+            "redirectsmartcards:i:0",
+            "audiomode:i:0",
+            "audiocapturemode:i:1",
+            "screen mode id:i:2",
+            "desktopwidth:i:1920",
+            "desktopheight:i:1080",
+            "session bpp:i:16",
+            "connection type:i:1",
+            "networkautodetect:i:0",
+            "bandwidthautodetect:i:0",
+            "bitmapcachepersistenable:i:1",
+            "bitmapcachesize:i:32768",
+            "allow font smoothing:i:0",
+            "allow desktop composition:i:0",
+            "disable wallpaper:i:1",
+            "disable full window drag:i:1",
+            "disable menu anims:i:1",
+            "disable themes:i:1",
+            "autoreconnection enabled:i:1",
+            "videoplaybackmode:i:1",
+            "use multimon:i:0"
+          )
+
+          Set-Content -Path $rdpFile -Value $rdpLines -Encoding ASCII
+          Write-Host "Generated $rdpFile"
+          Get-Content $rdpFile
+
+      - name: 5. Upload RDP client file
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-rdp-client-${{ github.run_id }}
+          path: rdp-client/Windows-RDP-fullscreen.rdp
+          retention-days: 7
+
+      - name: 6. Keep server alive for about 5 hours 30 minutes
+        shell: pwsh
+        run: |
+          # Leave enough time for the dispatch step before GitHub's 360-minute hard limit.
+          for ($i = 1; $i -le 330; $i++) {
             Start-Sleep -Seconds 60
-            Write-Host "[$i/2870] Server running..."
+            Write-Host "[$i/330] Windows RDP server running..."
           }
+
+      - name: 7. Queue next Windows instance before GitHub 6-hour limit
+        if: ${{ success() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Write-Host "Queueing the next Windows RDP instance..."
+          Invoke-RestMethod -Method Post `
+            -Uri "https://api.github.com/repos/${{ github.repository }}/actions/workflows/windows-rdp.yml/dispatches" `
+            -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/vnd.github+json" } `
+            -ContentType "application/json" `
+            -Body '{"ref":"main"}'
+          Write-Host "Next Windows instance queued."
