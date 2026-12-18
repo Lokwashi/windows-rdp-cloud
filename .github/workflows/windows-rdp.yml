@@ -17,6 +17,9 @@ jobs:
     timeout-minutes: 360
 
     steps:
+      - name: 0. Checkout workflow files
+        uses: actions/checkout@v4
+
       - name: 1. Enable Remote Desktop, audio and firewall
         shell: pwsh
         run: |
@@ -55,36 +58,7 @@ jobs:
           Add-LocalGroupMember -Group "Administrators" -Member "NvdAdmin" -ErrorAction SilentlyContinue
           Write-Host "RDP username: NvdAdmin"
 
-      - name: 3. Install Chinese language and Microsoft Pinyin
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          $ProgressPreference = "SilentlyContinue"
-          Write-Host "Installing zh-CN language features..."
-          Install-Language -Language zh-CN -CopyToSettings
-
-          Write-Host "Setting Chinese system and user language..."
-          Set-SystemPreferredUILanguage -Language zh-CN
-          Set-WinUILanguageOverride -Language zh-CN
-          Set-Culture -CultureInfo zh-CN
-          Set-WinHomeLocation -GeoId 45
-
-          $list = Get-WinUserLanguageList
-          if ($list.LanguageTag -notcontains "zh-CN") {
-            $zhLanguage = New-Object Microsoft.InternationalSettings.Commands.WinUserLanguage("zh-CN")
-            $list.Add($zhLanguage)
-          }
-
-          $zh = $list | Where-Object { $_.LanguageTag -eq "zh-CN" } | Select-Object -First 1
-          if ($zh) {
-            $zh.InputMethodTips.Clear()
-            $zh.InputMethodTips.Add("0804:{81D4E9C9-1D3B-41BC-9E6C-4B40BF79E35E}{FA550B04-5AD7-411F-A5AC-CA038EC515D7}")
-          }
-
-          $list | Set-WinUserLanguageList -Force
-          Write-Host "Chinese language and Microsoft Pinyin are configured."
-
-      - name: 4. Install and connect Tailscale
+      - name: 3. Install and connect Tailscale
         env:
           TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
         shell: pwsh
@@ -151,7 +125,7 @@ jobs:
           "TAILSCALE_IP=$tailscaleIp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8
           Write-Host "Tailscale IP: $tailscaleIp"
 
-      - name: 5. Generate fullscreen low-latency RDP client file
+      - name: 4. Generate fullscreen low-latency RDP client file
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -196,12 +170,29 @@ jobs:
           Write-Host "Generated $rdpFile"
           Get-Content $rdpFile
 
-      - name: 6. Upload RDP client file
+      - name: 5. Upload RDP client file
         uses: actions/upload-artifact@v4
         with:
           name: windows-rdp-client-${{ github.run_id }}
           path: rdp-client/Windows-RDP-fullscreen.rdp
           retention-days: 7
+
+      - name: 6. Start Chinese language installer in background
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = "Continue"
+          $src = Join-Path $env:GITHUB_WORKSPACE "scripts/install-zh.ps1"
+          $dst = "C:\Windows\Temp\install-zh.ps1"
+          Copy-Item -LiteralPath $src -Destination $dst -Force
+
+          $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$dst`""
+          Unregister-ScheduledTask -TaskName "ZhInstall" -Confirm:$false -ErrorAction SilentlyContinue
+          Register-ScheduledTask -TaskName "ZhInstall" -Action $action -User "NvdAdmin" -Password $env:RDP_PASSWORD -RunLevel Highest -Force | Out-Null
+          Start-ScheduledTask -TaskName "ZhInstall"
+          Write-Host "Chinese language installer is running in the background."
 
       - name: 7. Keep server alive for about 5 hours 30 minutes
         shell: pwsh
